@@ -6,11 +6,14 @@ import * as core from '@actions/core'
 import { exec } from '@actions/exec'
 import * as github from '@actions/github'
 import { globSync } from 'tinyglobby'
-import { checkIsForkPr, extractChangelog, extractReleaseLogs, getChangelogFilePath, getConfiguredPackages, getInputPkgs, getPrCommentWhitelist, getPullRequestNumber, getPullRequestReleaseDirs, getSyncPackages, isSingleMode, stashPackageChangelog, syncChangelog } from '../utils/common'
+import { buildReleaseComments, checkIsForkPr, extractChangelog, extractReleaseLogs, getChangelogFilePath, getConfiguredPackages, getInputPkgs, getPrCommentWhitelist, getPullRequestNumber, getPullRequestReleaseDirs, getSyncPackages, isSingleMode, stashPackageChangelog, syncChangelog } from '../utils/common'
 import useGit from '../utils/git'
 import useGithub from '../utils/github'
+import { translateText } from '../utils/translate'
 
 const PUSH_MAX_ATTEMPTS = 3
+const EN_LOG_HEAD = '(删除此行代表确认该日志): 修改并确认日志后删除这一行，机器人会提交到 本 PR 的 CHANGELOG.en-US.md 文件中\n'
+const EN_RELEASE_HEADING = '# 🎉 Release '
 
 export async function issue_comment(token: string) {
   if (github.context.eventName !== 'issue_comment') {
@@ -241,6 +244,98 @@ async function confirmReleaseLog(prNumber: number, log: string, token: string) {
   }
 
   await pushReleaseBranch(prData.head.ref)
+
+  if (releaseHeading === '🎉 发布') {
+    await publishReleaseTranslation(prNumber, releaseLogs, token)
+  }
+}
+
+function isEnReleaseComment(body: string) {
+  return body.startsWith(EN_RELEASE_HEADING) || body.startsWith(EN_LOG_HEAD)
+}
+
+/**
+ * 拆出 `## 🌈` 版本标题(含日期)。翻译只处理正文,标题在英文评论中原样保留。
+ */
+function splitReleaseChangelog(changelog: string) {
+  const match = changelog.match(/^## 🌈[^\n]*(?:\n+|$)/)
+  if (!match) {
+    return { heading: '', body: changelog }
+  }
+  return { heading: `${match[0].trimEnd()}\n\n`, body: changelog.slice(match[0].length) }
+}
+
+/**
+ * 中文发布日志确认提交后,翻译已确认的中文内容并生成英文确认评论。
+ * 已有英文评论时在原评论上合并更新(重置为待确认状态),避免中文日志多次修改确认后产生重复评论,
+ * 没有英文评论时创建新评论。单个包翻译失败仅 warning,不影响其余包。
+ */
+async function publishReleaseTranslation(prNumber: number, releaseLogs: Array<{ pkgName: string, changelog: string }>, token: string) {
+  const apiKey = core.getInput('translate-api-key', { trimWhitespace: true })
+  if (!apiKey) {
+    return
+  }
+
+  const baseURL = core.getInput('translate-base-url', { trimWhitespace: true })
+  const model = core.getInput('translate-model', { trimWhitespace: true })
+  /** pkgName → 翻译成功的英文段落 */
+  const translatedSections = new Map<string, string>()
+
+  for (const releaseLog of releaseLogs) {
+    if (!releaseLog.changelog.trim()) {
+      continue
+    }
+    try {
+      const { heading, body } = splitReleaseChangelog(releaseLog.changelog)
+      const text = body.trim() ? await translateText(apiKey, body, { baseURL, model }) : ''
+      core.info(`en_md: ${text}`)
+      translatedSections.set(releaseLog.pkgName, `${EN_RELEASE_HEADING}${releaseLog.pkgName}\n${heading}${text}`)
+    }
+    catch (err) {
+      core.warning(`翻译 ${releaseLog.pkgName} 发布日志失败: ${err instanceof Error ? err.message : String(err)}`)
+    }
+  }
+  if (!translatedSections.size) {
+    return
+  }
+
+  const { addComment, getCommentList, updateComment } = useGithub(token)
+  const enCommentList = (await getCommentList(prNumber)).filter(comment => isEnReleaseComment(comment.body || ''))
+  const lastEnComment = enCommentList[enCommentList.length - 1]
+  // 合并后超过单条评论长度限制时退回创建新评论
+  const comments = buildReleaseComments(EN_LOG_HEAD, mergeEnReleaseSections(lastEnComment?.body, translatedSections))
+  if (lastEnComment && comments.length === 1) {
+    await updateComment(lastEnComment.id, comments[0])
+    return
+  }
+  for (const comment of comments) {
+    await addComment(prNumber, comment)
+  }
+}
+
+/**
+ * 合并已有英文发布评论:本次翻译成功的包替换原段落并保持原顺序,
+ * 其余包(不在本次确认范围或翻译失败)保留原翻译,新出现的包追加在末尾。
+ */
+function mergeEnReleaseSections(existingBody: string | undefined, translatedSections: Map<string, string>) {
+  let existingLogs: Array<{ pkgName: string, changelog: string }> = []
+  if (existingBody) {
+    try {
+      existingLogs = extractReleaseLogs(existingBody, '🎉 Release')
+    }
+    catch (err) {
+      core.warning(`解析已有英文发布评论失败,将整体替换: ${err instanceof Error ? err.message : String(err)}`)
+    }
+  }
+
+  const existingNames = new Set(existingLogs.map(item => item.pkgName))
+  const sections = existingLogs.map(item => translatedSections.get(item.pkgName) ?? `${EN_RELEASE_HEADING}${item.pkgName}\n${item.changelog}`)
+  translatedSections.forEach((section, pkgName) => {
+    if (!existingNames.has(pkgName)) {
+      sections.push(section)
+    }
+  })
+  return sections
 }
 
 async function pushReleaseBranch(branch: string) {

@@ -22,6 +22,7 @@ interface IssueCommentPayload {
 }
 
 const mocks = vi.hoisted(() => ({
+  addComment: vi.fn(),
   addRemote: vi.fn(),
   checkoutBranch: vi.fn(),
   checkoutPr: vi.fn(),
@@ -40,22 +41,29 @@ const mocks = vi.hoisted(() => ({
   },
   exec: vi.fn(),
   extractChangelog: vi.fn(),
+  getCommentList: vi.fn(),
+  getInput: vi.fn((name: string) => mocks.inputs[name] || ''),
   getPrCommentWhitelist: vi.fn(),
   getOpenPullRequestByHead: vi.fn(),
   getPullRequestData: vi.fn(),
   getPullRequestFiles: vi.fn(),
   getSyncPackages: vi.fn(),
   gitPush: vi.fn(),
+  inputs: {} as Record<string, string>,
   isNeedCommit: vi.fn(),
   isSingleMode: vi.fn(),
   stashPackageChangelog: vi.fn(),
   syncChangelog: vi.fn(),
+  translateText: vi.fn(),
+  updateComment: vi.fn(),
 }))
 
-vi.mock('@actions/core', () => ({ info: vi.fn() }))
+vi.mock('@actions/core', () => ({ getInput: mocks.getInput, info: vi.fn(), warning: vi.fn() }))
 vi.mock('@actions/exec', () => ({ exec: mocks.exec }))
 vi.mock('@actions/github', () => ({ context: mocks.context }))
 vi.mock('../src/utils/common', () => ({
+  // 与真实实现一致:多个包的段落合并进一条评论
+  buildReleaseComments: (head: string, sections: string[]) => (sections.length ? [`${head}${sections.join('\n\n---\n\n')}`] : []),
   checkIsForkPr: () => false,
   extractChangelog: mocks.extractChangelog,
   extractReleaseLogs: vi.fn().mockReturnValue([]),
@@ -83,12 +91,16 @@ vi.mock('../src/utils/git', () => ({
 }))
 vi.mock('../src/utils/github', () => ({
   default: () => ({
+    addComment: mocks.addComment,
     createPullRequest: mocks.createPullRequest,
+    getCommentList: mocks.getCommentList,
     getOpenPullRequestByHead: mocks.getOpenPullRequestByHead,
     getPullRequestData: mocks.getPullRequestData,
     getPullRequestFiles: mocks.getPullRequestFiles,
+    updateComment: mocks.updateComment,
   }),
 }))
+vi.mock('../src/utils/translate', () => ({ translateText: mocks.translateText }))
 
 const prData = {
   body: '### 📝 更新日志\n\n#### pkg-a\n- feat(Button): add loading state',
@@ -122,6 +134,9 @@ describe('issue_comment', () => {
     mocks.getOpenPullRequestByHead.mockResolvedValue(undefined)
     mocks.createPullRequest.mockResolvedValue({ html_url: 'https://github.com/owner/repo/pull/43' })
     mocks.syncChangelog.mockImplementation((changelog: Record<string, string[]>) => changelog)
+    mocks.inputs = {}
+    mocks.getCommentList.mockResolvedValue([])
+    mocks.translateText.mockResolvedValue('### 🚀 Features\n\n- feat: add loading state')
   })
 
   it('submits the PR body changelog when /changelog is created', async () => {
@@ -396,6 +411,202 @@ describe('issue_comment', () => {
     expect(mocks.exec).toHaveBeenCalledWith('git', ['commit', '-m', 'chore: update pkg-a CHANGELOG.md'])
     expect(mocks.exec).not.toHaveBeenCalledWith('git', ['commit', '-m', 'chore: update pkg-b CHANGELOG.md'])
     expect(mocks.exec).toHaveBeenCalledWith('git', ['push', 'origin', 'release/1.0.1'], { ignoreReturnCode: true })
+  })
+
+  function releaseConfirmPayload(body: string): IssueCommentPayload {
+    return {
+      action: 'edited',
+      changes: { body: { from: 'draft body' } },
+      comment: { body },
+      issue: { number: 42, pull_request: {} },
+    }
+  }
+
+  interface ReleaseLog {
+    pkgName: string
+    version: string
+    changelog: string
+  }
+  const zhLogA: ReleaseLog = { pkgName: 'pkg-a', version: '1.0.1', changelog: '## 🌈 1.0.1 `2026-11-05`\n\n### 🚀 Features\n\n- feat: 新增加载状态\n\n' }
+  const zhLogB: ReleaseLog = { pkgName: 'pkg-b', version: '2.0.0', changelog: '## 🌈 2.0.0 `2026-11-05`\n\n### 🐞 Bug Fixes\n\n- fix: 修复输入框边框\n\n' }
+  const enLogA: ReleaseLog = { pkgName: 'pkg-a', version: '1.0.1', changelog: '## 🌈 1.0.1 `2026-11-05`\n\n### 🚀 Features\n\n- feat: add loading state\n\n' }
+  const enLogB: ReleaseLog = { pkgName: 'pkg-b', version: '2.0.0', changelog: '## 🌈 2.0.0 `2026-11-05`\n\n### 🐞 Bug Fixes\n\n- fix: input border\n\n' }
+
+  /** 模拟编辑确认一条中文发布评论;`enLogs` 为解析已有英文评论(以 `# 🎉 Release` 开头)得到的段落 */
+  async function mockChineseReleaseConfirmation(logs: ReleaseLog[] = [zhLogA], enLogs: ReleaseLog[] = []) {
+    const { extractReleaseLogs, getPullRequestReleaseDirs } = await import('../src/utils/common')
+
+    vi.mocked(extractReleaseLogs).mockImplementation((_markdown, expectedHeading) => expectedHeading === '🎉 Release' ? enLogs : logs)
+    vi.mocked(getPullRequestReleaseDirs).mockReturnValue(logs.map(log => ({
+      dir: `packages/${log.pkgName}`,
+      name: log.pkgName,
+      private: false,
+      version: log.version,
+      oldVersion: '1.0.0',
+      type: 'node',
+      tag: 'latest',
+      changelog: '',
+    })))
+    mocks.getPullRequestData.mockResolvedValue({
+      ...prData,
+      head: { ...prData.head, ref: 'release/1.0.1' },
+    })
+    mocks.isNeedCommit.mockResolvedValue(true)
+    mocks.context.payload = releaseConfirmPayload(logs.map(log => `# 🎉 发布 ${log.pkgName}\n${log.changelog.trimEnd()}`).join('\n\n---\n\n'))
+  }
+
+  it('translates the confirmed Chinese release log and posts an English confirmation comment', async () => {
+    await mockChineseReleaseConfirmation()
+    mocks.inputs['translate-api-key'] = 'api-key'
+
+    await issue_comment('token')
+
+    expect(mocks.translateText).toHaveBeenCalledWith(
+      'api-key',
+      '### 🚀 Features\n\n- feat: 新增加载状态\n\n',
+      { baseURL: '', model: '' },
+    )
+    expect(mocks.addComment).toHaveBeenCalledOnce()
+    expect(mocks.addComment).toHaveBeenCalledWith(42, expect.stringContaining('# 🎉 Release pkg-a\n## 🌈 1.0.1 `2026-11-05`'))
+    expect(mocks.addComment).toHaveBeenCalledWith(42, expect.stringContaining('CHANGELOG.en-US.md'))
+    expect(mocks.updateComment).not.toHaveBeenCalled()
+  })
+
+  it('re-translates and updates the existing English comment when the Chinese log is confirmed again', async () => {
+    await mockChineseReleaseConfirmation()
+    mocks.inputs['translate-api-key'] = 'api-key'
+    mocks.getCommentList.mockResolvedValue([
+      { id: 90, body: '# 🎉 发布 pkg-a\n\n## 🌈 1.0.1 `2026-11-05`\n\n### 🚀 Features\n- feat: 新增加载状态' },
+      { id: 100, body: '(删除此行代表确认该日志): 修改并确认日志后删除这一行，机器人会提交到 本 PR 的 CHANGELOG.en-US.md 文件中\n# 🎉 Release pkg-a\n## 🌈 1.0.1 `2026-11-05`\n\n### 🚀 Features\n- feat: add loading state' },
+    ])
+
+    await issue_comment('token')
+
+    expect(mocks.translateText).toHaveBeenCalledOnce()
+    expect(mocks.updateComment).toHaveBeenCalledWith(100, expect.stringContaining('# 🎉 Release pkg-a'))
+    expect(mocks.addComment).not.toHaveBeenCalled()
+  })
+
+  it('skips the English comment without failing when translation fails', async () => {
+    await mockChineseReleaseConfirmation()
+    mocks.inputs['translate-api-key'] = 'api-key'
+    mocks.translateText.mockRejectedValue(new Error('api down'))
+
+    await issue_comment('token')
+
+    expect(mocks.addComment).not.toHaveBeenCalled()
+    expect(mocks.updateComment).not.toHaveBeenCalled()
+  })
+
+  it('does not translate when confirming the English release log', async () => {
+    await mockChineseReleaseConfirmation([zhLogA], [enLogA])
+    mocks.inputs['translate-api-key'] = 'api-key'
+    mocks.context.payload = releaseConfirmPayload('# 🎉 Release pkg-a\n\n## 🌈 1.0.1 `2026-11-05`\n\n### 🚀 Features\n- feat: add loading state')
+
+    await issue_comment('token')
+
+    expect(mocks.translateText).not.toHaveBeenCalled()
+    expect(mocks.addComment).not.toHaveBeenCalled()
+  })
+
+  it('does not translate without an API key', async () => {
+    await mockChineseReleaseConfirmation()
+
+    await issue_comment('token')
+
+    expect(mocks.translateText).not.toHaveBeenCalled()
+    expect(mocks.addComment).not.toHaveBeenCalled()
+  })
+
+  it('does not translate the version heading when it is the only content', async () => {
+    await mockChineseReleaseConfirmation([{ pkgName: 'pkg-a', version: '1.0.1', changelog: '## 🌈 1.0.1 `2026-11-05`' }])
+    mocks.inputs['translate-api-key'] = 'api-key'
+
+    await issue_comment('token')
+
+    expect(mocks.translateText).not.toHaveBeenCalled()
+    expect(mocks.addComment).toHaveBeenCalledWith(42, expect.stringContaining('# 🎉 Release pkg-a\n## 🌈 1.0.1 `2026-11-05`'))
+  })
+
+  it('merges a newly confirmed package into the existing English comment', async () => {
+    // 中文评论被拆分时逐条确认:第二次确认不能覆盖掉第一次已翻译的包
+    await mockChineseReleaseConfirmation([zhLogA], [enLogB])
+    mocks.inputs['translate-api-key'] = 'api-key'
+    mocks.getCommentList.mockResolvedValue([
+      { id: 100, body: '# 🎉 Release pkg-b\n## 🌈 2.0.0 `2026-11-05`\n\n### 🐞 Bug Fixes\n- fix: input border' },
+    ])
+
+    await issue_comment('token')
+
+    expect(mocks.translateText).toHaveBeenCalledOnce()
+    expect(mocks.addComment).not.toHaveBeenCalled()
+    expect(mocks.updateComment).toHaveBeenCalledOnce()
+    // 已确认过的英文评论重置为待确认,原 pkg-b 段落保留且顺序不变
+    const body = mocks.updateComment.mock.calls[0][1] as string
+    expect(body.startsWith('(删除此行代表确认该日志)')).toBe(true)
+    expect(body.indexOf('# 🎉 Release pkg-b')).toBeLessThan(body.indexOf('# 🎉 Release pkg-a'))
+    expect(body).toContain('# 🎉 Release pkg-a\n## 🌈 1.0.1 `2026-11-05`')
+    expect(body).toContain('- fix: input border')
+  })
+
+  it('replaces only the re-translated package and keeps the others in place', async () => {
+    await mockChineseReleaseConfirmation([zhLogA], [enLogA, enLogB])
+    mocks.inputs['translate-api-key'] = 'api-key'
+    mocks.translateText.mockResolvedValue('### 🚀 Features\n\n- feat: add loading (re-translated)')
+    mocks.getCommentList.mockResolvedValue([
+      { id: 100, body: '(删除此行代表确认该日志): 修改并确认日志后删除这一行，机器人会提交到 本 PR 的 CHANGELOG.en-US.md 文件中\n# 🎉 Release pkg-a\n## 🌈 1.0.1 `2026-11-05`\n\n### 🚀 Features\n- feat: add loading state\n\n---\n\n# 🎉 Release pkg-b\n## 🌈 2.0.0 `2026-11-05`\n\n### 🐞 Bug Fixes\n- fix: input border' },
+    ])
+
+    await issue_comment('token')
+
+    expect(mocks.translateText).toHaveBeenCalledOnce()
+    expect(mocks.addComment).not.toHaveBeenCalled()
+    expect(mocks.updateComment).toHaveBeenCalledOnce()
+    const body = mocks.updateComment.mock.calls[0][1] as string
+    expect(body).toContain('- feat: add loading (re-translated)')
+    expect(body).not.toContain('- feat: add loading state')
+    expect(body.indexOf('# 🎉 Release pkg-a')).toBeLessThan(body.indexOf('# 🎉 Release pkg-b'))
+    expect(body).toContain('- fix: input border')
+  })
+
+  it('keeps the previous translation of a package whose re-translation fails', async () => {
+    await mockChineseReleaseConfirmation([zhLogA, zhLogB], [enLogB])
+    mocks.inputs['translate-api-key'] = 'api-key'
+    mocks.translateText
+      .mockResolvedValueOnce('### 🚀 Features\n\n- feat: add loading state')
+      .mockRejectedValueOnce(new Error('api down'))
+    mocks.getCommentList.mockResolvedValue([
+      { id: 100, body: '(删除此行代表确认该日志): 修改并确认日志后删除这一行，机器人会提交到 本 PR 的 CHANGELOG.en-US.md 文件中\n# 🎉 Release pkg-b\n## 🌈 2.0.0 `2026-11-05`\n\n### 🐞 Bug Fixes\n- fix: input border' },
+    ])
+
+    await issue_comment('token')
+
+    expect(mocks.translateText).toHaveBeenCalledTimes(2)
+    expect(mocks.addComment).not.toHaveBeenCalled()
+    expect(mocks.updateComment).toHaveBeenCalledOnce()
+    const body = mocks.updateComment.mock.calls[0][1] as string
+    expect(body).toContain('- feat: add loading state')
+    expect(body).toContain('- fix: input border')
+  })
+
+  it('replaces the whole English comment when the existing one cannot be parsed', async () => {
+    await mockChineseReleaseConfirmation()
+    mocks.inputs['translate-api-key'] = 'api-key'
+    const { extractReleaseLogs } = await import('../src/utils/common')
+    vi.mocked(extractReleaseLogs).mockImplementation((_markdown, expectedHeading) => {
+      if (expectedHeading === '🎉 Release')
+        throw new Error('Release log contains mixed languages')
+      return [zhLogA]
+    })
+    mocks.getCommentList.mockResolvedValue([
+      { id: 100, body: '# 🎉 Release pkg-b\n## 🌈 2.0.0 `2026-11-05`\n\n### 🐞 Bug Fixes\n- fix: input border' },
+    ])
+
+    await issue_comment('token')
+
+    expect(mocks.updateComment).toHaveBeenCalledOnce()
+    expect(mocks.updateComment).toHaveBeenCalledWith(100, expect.stringContaining('# 🎉 Release pkg-a'))
+    expect(mocks.updateComment).toHaveBeenCalledWith(100, expect.not.stringContaining('# 🎉 Release pkg-b'))
   })
 
   it('rejects duplicate package release logs', async () => {

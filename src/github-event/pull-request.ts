@@ -5,7 +5,9 @@ import * as github from '@actions/github'
 import { buildReleaseComments, extractChangelog, getConfiguredPackages, getInputPkgs, getPullRequestNumber, getPullRequestReleaseDirs, getSingleManifestPath, getStashChangelog, getSyncHint, getTagChangelog, isSingleMode, publishRelease, renderChangelogMarkdown, sortReleasePackages } from '../utils'
 import useGit from '../utils/git'
 import useGithub from '../utils/github'
-import { translateText } from '../utils/translate'
+
+/** 配置翻译时,release PR 打开后先评论说明翻译时机,避免维护者找不到英文评论 */
+const TRANSLATION_FLOW_COMMENT = 'ℹ️ 已开启日志翻译：确认上方中文发布日志后，机器人会提交 CHANGELOG.md，并自动翻译生成 `# 🎉 Release` 英文确认评论；确认英文评论后会写入 CHANGELOG.en-US.md。'
 
 export async function pull_request(token: string) {
   if (github.context.eventName !== 'pull_request') {
@@ -68,7 +70,6 @@ export async function pull_request(token: string) {
         return
       }
       const zhComments: string[] = []
-      const enComments: string[] = []
       const logHead = '(删除此行代表确认该日志): 修改并确认日志后删除这一行，机器人会提交到 本 PR 的 CHANGELOG.md 文件中\n'
       const currentDate = new Date()
       const year = currentDate.getFullYear()
@@ -93,32 +94,17 @@ export async function pull_request(token: string) {
             md = renderChangelogMarkdown(changelogs.changelogs)
           }
           info(`markdownChangelogs: ${md}`)
-          // 中文日志
+          // 中文日志。英文翻译评论在中文日志确认提交后生成(issue-comment)
           const zhBody = `# 🎉 发布 ${release.name}\n## 🌈 ${release.version} \`${year}-${month}-${day}\` \n\n${md}`
           zhComments.push(zhBody)
-
-          const apiKey = getInput('translate-api-key', { trimWhitespace: true })
-          const baseURL = getInput('translate-base-url', { trimWhitespace: true })
-          const model = getInput('translate-model', { trimWhitespace: true })
-          if (apiKey && md) {
-            try {
-              const text = await translateText(apiKey, md, { baseURL, model })
-              info(`en_md: ${text}`)
-              const enBody = `# 🎉 Release ${release.name}\n## 🌈 ${release.version} \`${year}-${month}-${day}\` \n\n${text}`
-              enComments.push(enBody)
-            }
-            catch (err) {
-              info(`翻译失败，${err}`)
-            }
-          }
         }
       }
 
       for (const comment of buildReleaseComments(logHead, zhComments)) {
         await addComment(prNumber, comment)
       }
-      for (const comment of buildReleaseComments(logHead.replace('CHANGELOG.md', 'CHANGELOG.en-US.md'), enComments)) {
-        await addComment(prNumber, comment)
+      if (getInput('translate-api-key', { trimWhitespace: true })) {
+        await addComment(prNumber, TRANSLATION_FLOW_COMMENT)
       }
     }
   }

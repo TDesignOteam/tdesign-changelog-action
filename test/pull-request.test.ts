@@ -68,7 +68,6 @@ vi.mock('../src/utils/github', () => ({
     hasRelease: mocks.hasRelease,
   }),
 }))
-vi.mock('../src/utils/translate', () => ({ translateText: vi.fn() }))
 
 const baseRelease: ReleasePackage = {
   dir: '.',
@@ -172,6 +171,16 @@ describe('pull_request single mode', () => {
     expect(mocks.getLatestTag).toHaveBeenCalledWith('main', false)
     expect(mocks.getTagChangelog).toHaveBeenCalledWith('token', ['pkg-a'], '1.0.0', 'main')
     expect(mocks.addComment).toHaveBeenCalledOnce()
+  })
+
+  it('posts the Chinese comment plus a translation flow note when a translation API key is configured', async () => {
+    mocks.inputs['translate-api-key'] = 'api-key'
+
+    await pull_request('token')
+
+    expect(mocks.addComment).toHaveBeenCalledTimes(2)
+    expect(mocks.addComment).toHaveBeenCalledWith(42, expect.stringContaining('# 🎉 发布 pkg-a'))
+    expect(mocks.addComment).toHaveBeenCalledWith(42, expect.stringContaining('已开启日志翻译'))
   })
 
   it('prefers an explicitly configured from tag', async () => {

@@ -542,6 +542,15 @@ describe('utils', () => {
     ])
   })
 
+  it('extractReleaseLogs ignores the pending confirmation hint before the heading', () => {
+    const body = '(删除此行代表确认该日志): 修改并确认日志后删除这一行，机器人会提交到 本 PR 的 CHANGELOG.en-US.md 文件中\n# 🎉 Release pkg-a\n## 🌈 1.0.0\n\n- feature a\n\n---\n\n# 🎉 Release pkg-b\n## 🌈 2.0.0\n\n- feature b'
+
+    expect(extractReleaseLogs(body, '🎉 Release')).toEqual([
+      { pkgName: 'pkg-a', version: '1.0.0', changelog: '## 🌈 1.0.0\n\n- feature a\n\n' },
+      { pkgName: 'pkg-b', version: '2.0.0', changelog: '## 🌈 2.0.0\n\n- feature b\n\n' },
+    ])
+  })
+
   it('extractReleaseLogs preserves prose and code blocks', () => {
     const body = '# 🎉 发布 pkg-a\n## 🌈 1.0.0\n\nMigration required.\n\n```ts\nupgrade()\n```'
 

@@ -44,12 +44,12 @@ export default function useGithub(token: string) {
     return data
   }
   async function getCommentList(pr_number: number) {
-    const { data } = await octokit.rest.issues.listComments({
+    return octokit.paginate(octokit.rest.issues.listComments, {
       owner,
       repo,
       issue_number: pr_number,
+      per_page: 100,
     })
-    return data
   }
   async function addComment(pr_number: number, body: string) {
     await octokit.rest.issues.createComment({

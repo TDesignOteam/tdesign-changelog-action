@@ -10,7 +10,7 @@ tdesign-changelog-action 支持包含 `package.json` 的 Node 包和包含 `pubs
 - 通过 `/changelog` 指令、Review 通过或编辑确认评论提交日志。
 - 按包生成 `.changelog/pr-<PR number>.md` 暂存文件，并补充贡献者和 PR 链接。
 - 支持通过 `sync-packages` 把 monorepo 中源包（如 core）的日志同步写入包装它的包（如 vue、react）。
-- 在 release PR 中按类型和 scope 汇总日志，生成中英文 Changelog 确认评论。
+- 在 release PR 中按类型和 scope 汇总日志，生成中文 Changelog 确认评论；中文日志确认提交后自动翻译并发送英文确认评论。
 - release PR 合并后发布 Node 包，并按仓库模式创建 `${name}@${version}` 或纯版本号 tag。
 - 识别同一仓库中的 Node 和 Flutter 包。
 
@@ -55,6 +55,7 @@ jobs:
         with:
           token: ${{ secrets.TDESIGN_BOT_TOKEN }}
           packages: 'tdesign-miniprogram,@tdesign/uniapp,@tdesign/uniapp-chat'
+          translate-api-key: ${{ secrets.TRANSLATE_API_KEY }}
 
   commit-changelog:
     if: github.event_name == 'issue_comment' && github.event.issue.pull_request
@@ -65,6 +66,7 @@ jobs:
         with:
           token: ${{ secrets.TDESIGN_BOT_TOKEN }}
           packages: 'tdesign-miniprogram,@tdesign/uniapp,@tdesign/uniapp-chat'
+          translate-api-key: ${{ secrets.TRANSLATE_API_KEY }}
 ```
 
 ### `auto-changelog-callback.yml`
@@ -160,7 +162,7 @@ jobs:
 | `token` | 按流程 | GitHub API、Git clone/push 和创建 Release 使用的 token。仅生成普通 PR 的 `changelog` output 时可为空，完整流程需要有效 token。 |
 | `packages` | monorepo Changelog 流程必需 | 参与日志提取的包名。支持逗号或多行输入，名称必须与 manifest 中的 `name` 完全一致。release 检测未配置时会使用发现的全部包；`single` 模式无需配置。 |
 | `pr_number` | `workflow_run` 必需 | `workflow_run` 无法从事件直接获得 PR 编号时使用，其他事件不需要。 |
-| `translate-api-key` | 否 | OpenAI-compatible 翻译服务 API Key；配置后生成英文 release 日志评论。 |
+| `translate-api-key` | 否 | OpenAI-compatible 翻译服务 API Key；配置后，中文 release 日志确认提交时自动翻译并发送英文确认评论。 |
 | `translate-base-url` | 否 | 翻译服务 API 地址，默认 `https://tokenhub.tencentmaas.com/v1`。 |
 | `translate-model` | 否 | 翻译模型，默认 `hy-mt2-plus`。 |
 | `mode` | 否 | 仓库模式：`single`(单仓) 或 `monorepo`(monorepo)。默认 `single`。`single` 模式下不依赖 `.changelog/*.md` 暂存文件,直接从 tag 区间已合并 PR 的 body 生成发布日志,且使用纯版本号 git tag(如 `1.2.3`)。 |
@@ -336,7 +338,7 @@ release PR 打开时，tdesign-changelog-action 读取各包的 `.changelog/*.md
 1. 通过 GitHub API 读取 manifest 和 tag，无需 clone/checkout 仓库。预发布版本取目标 ref 可达的最近 tag，稳定版取最近的非 alpha/beta tag；`from-tag` 可覆盖起点，目标历史无 tag 时扫描全部历史。release PR 的 base 分支(或 `to-tag`)作为终点。
 2. 分页获取区间内全部 commit，并关联出对应的已合并 PR 编号(去重)，兼容 merge、squash 和 rebase 合并。
 3. 逐个拉取 PR body,复用与普通 PR 相同的跳过规则(Bot / `skip-changelog` 标签 / release 分支 / 手动勾选),从 `### 📝 更新日志` 抓取日志。
-4. 拼接贡献者与 PR 链接,按类型分组渲染,生成与暂存模式完全一致的 `# 🎉 发布` / `# 🎉 Release` 确认评论;下游确认与 Release 创建流程不变。
+4. 拼接贡献者与 PR 链接,按类型分组渲染,生成与暂存模式完全一致的 `# 🎉 发布` 确认评论;下游确认、翻译与 Release 创建流程不变。
 
 PR body 没有有效的 `type(scope): message` 日志且未显式跳过时，tdesign-changelog-action 会使用 PR 标题作为回退。符合该格式的标题会保留类型与 scope；其他标题自动归入 `Others`。模板中未勾选的“不需要纳入 Changelog”选项不视为有效日志。
 
@@ -372,15 +374,18 @@ tdesign-changelog-action 根据 GitHub API 返回的 `package.json` 或 `pubspec
 
 ### 2. 确认 release 日志
 
-release PR 打开后，tdesign-changelog-action 为 monorepo 的 `latest` 版本以及单仓的所有版本生成以 `# 🎉 发布` 开头的中文确认评论。配置两个翻译参数后，还会生成以 `# 🎉 Release` 开头的英文评论。
+release PR 打开后，tdesign-changelog-action 为 monorepo 的 `latest` 版本以及单仓的所有版本生成以 `# 🎉 发布` 开头的中文确认评论。配置翻译参数时，还会额外发送一条说明评论，告知英文日志将在中文日志确认提交后自动翻译生成。
 
 检查评论内容并删除第一行提示后，tdesign-changelog-action 会：
 
 - 删除该包的 `.changelog/*.md` 暂存文件。
-- 将中文内容写入 `CHANGELOG.md`，英文内容写入 `CHANGELOG.en-US.md`。
+- 将中文内容写入 `CHANGELOG.md`。
 - 将变更提交并推送到 release 分支。
+- 配置翻译参数后，翻译确认后的中文内容并发送以 `# 🎉 Release` 开头的英文确认评论。
 
-中英文是两条独立评论，需要分别确认。
+英文评论需单独确认：删除第一行提示后，英文内容写入 `CHANGELOG.en-US.md` 并推送到 release 分支。
+
+中文日志确认后仍可继续修改。再次编辑并确认中文评论会重新提交 `CHANGELOG.md`，并重新翻译、更新原英文评论（重置为待确认状态），不会产生重复评论；更新时会保留其他包已有的英文段落，中文评论被拆分为多条时逐条确认也不会丢失。翻译基于确认后的中文内容，因此修正中文评论后重新确认即可同步修正英文翻译；翻译失败只产生 warning，不影响中文日志提交，对应包保留上一次的英文翻译。翻译参数需要在 release PR 打开和确认评论对应的 workflow 中传入相同配置，否则英文评论不会生成。
 
 ### 3. 合并并发布
 
@@ -421,11 +426,11 @@ tdesign-changelog-action 会递归查找 `package.json` 和 `pubspec.yaml`，包
 | 事件 | 条件 | 行为 |
 | --- | --- | --- |
 | `pull_request: opened` | 普通 PR | 生成 `changelog` output |
-| `pull_request: opened` | 非 fork 的 `release/*` PR | 生成 release Changelog 确认评论 |
+| `pull_request: opened` | 非 fork 的 `release/*` PR | 生成中文 release Changelog 确认评论 |
 | `pull_request: closed` | 已合并的 `release/*` PR | 发布 Node 包并创建符合条件的 GitHub Release/tag |
 | `pull_request_review: submitted` | approved、白名单成员、普通 PR | 从 PR 描述确认并暂存日志 |
 | `issue_comment: created` | PR 评论为 `/changelog`、白名单成员 | 从 PR 描述确认并暂存日志；原 PR 已合并时创建补日志 PR |
-| `issue_comment: edited` | 白名单成员 | 确认普通 PR 或 release Changelog 评论 |
+| `issue_comment: edited` | 白名单成员 | 确认普通 PR 或 release Changelog 评论；中文日志确认提交后翻译并更新英文评论 |
 | `workflow_run: completed` | 来源为成功的 `pull_request_review` workflow | 使用 `pr_number` 确认日志的兼容入口 |
 
 `workflow_run` 路径依赖调用流程提供 `pr_number` 和工作区中的 `pr-id.txt`。接入示例通过 artifact 在两个 workflow 之间传递这两项信息。
