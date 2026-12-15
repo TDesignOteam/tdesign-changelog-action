@@ -512,6 +512,16 @@ describe('utils', () => {
     expect(md).toMatchSnapshot()
   })
 
+  it('renderChangelogMarkdown supports Chinese scopes', () => {
+    const md = renderChangelogMarkdown([
+      '- fix(滚动条): 修复容器隐藏时无法滚动',
+      '- feat(Button): support loading',
+    ])
+
+    expect(md).toContain('- `滚动条`: 修复容器隐藏时无法滚动')
+    expect(md).toContain('- `Button`: support loading')
+  })
+
   it('extractReleaseLog', () => {
     const body = readFileSync('fixtures/release_comment/confirm.md', 'utf8').replaceAll('\n', '\r\n')
     const releaseLog = extractReleaseLog(body)
