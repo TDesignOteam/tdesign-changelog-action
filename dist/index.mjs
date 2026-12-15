@@ -30787,7 +30787,7 @@ var import_dist = (/* @__PURE__ */ __commonJSMin(((exports) => {
 const SKIP_CHANGELOG_REG = /\[x\] 本条 PR 不需要纳入 Changelog/i;
 const OLD_VERSION_REG = /\s*-\s*"version":\s*"(.*)"/;
 const NEW_VERSION_REG = /\s*\+\s*"version":\s*"(.*)"/;
-const CHANGELOG_REG = /-\s*([A-Z]+)(?:\(([A-Z\s_-]*)\))?\s*:\s*(.+)/i;
+const CHANGELOG_REG = /-\s*([A-Z]+)(?:\(([^():\r\n]+)\))?\s*:\s*(.+)/i;
 //#endregion
 //#region src/utils/get-packages.ts
 const MANIFEST_PATTERN = "**/{package.json,pubspec.yaml}";
