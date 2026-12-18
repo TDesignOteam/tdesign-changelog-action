@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { NEW_VERSION_REG, OLD_VERSION_REG } from '../src/consts'
+import { CHANGELOG_REG, NEW_VERSION_REG, OLD_VERSION_REG } from '../src/consts'
 
 describe('reg', () => {
   describe(':NEW_VERSION_REG & OLD_VERSION_REG', () => {
@@ -50,6 +50,22 @@ describe('reg', () => {
       expect(oldVersion === '1.0.0').toBe(true)
       expect(newVersion === '1.0.1.beta.1').toBe(true)
       expect(oldVersion === newVersion).toBe(false)
+    })
+  })
+
+  describe(':CHANGELOG_REG', () => {
+    it('支持半角和全角冒号', () => {
+      expect(CHANGELOG_REG.exec('- fix(Button): 修复问题')?.slice(1)).toEqual(['fix', 'Button', '修复问题'])
+      expect(CHANGELOG_REG.exec('- fix(Button)：修复问题')?.slice(1)).toEqual(['fix', 'Button', '修复问题'])
+      expect(CHANGELOG_REG.exec('- fix：修复问题')?.slice(1)).toEqual(['fix', undefined, '修复问题'])
+    })
+
+    it('支持全角括号包裹 scope', () => {
+      expect(CHANGELOG_REG.exec('- fix（仪表盘）：修复深色模式下内环进度条底色过暗的问题')?.slice(1)).toEqual([
+        'fix',
+        '仪表盘',
+        '修复深色模式下内环进度条底色过暗的问题',
+      ])
     })
   })
 })

@@ -594,6 +594,77 @@ function getPullRequestTitleLog(title: string): string | undefined {
   return isRenderableChangelogLog(normalizedTitle) ? normalizedTitle : `other: ${normalizedTitle}`
 }
 
+export function getPackageNamesForFiles(files: Array<{ filename: string }>, packages: Package[]): string[] {
+  const matchedPackageNames = new Set<string>()
+
+  files.forEach(({ filename }) => {
+    let matchedPackage: Package | undefined
+    let matchedDirLength = -1
+    packages.forEach((pkg) => {
+      const relativeDir = pkg.relativeDir.replace(/^\.\//, '')
+      const dir = relativeDir === '.' ? '' : relativeDir.replace(/\/$/, '')
+      const isMatched = dir === '' || filename === dir || filename.startsWith(`${dir}/`)
+      if (isMatched && dir.length > matchedDirLength) {
+        matchedPackage = pkg
+        matchedDirLength = dir.length
+      }
+    })
+    if (matchedPackage) {
+      matchedPackageNames.add(matchedPackage.name)
+    }
+  })
+
+  return packages.filter(pkg => matchedPackageNames.has(pkg.name)).map(pkg => pkg.name)
+}
+
+/**
+ * monorepo 模式下，PR body 未提供有效日志时，回退使用 PR 标题作为日志，
+ * 并按 PR 修改文件所属包确定目标包。
+ */
+export async function applyPullRequestTitleFallback(
+  prLog: PackagesChangelog,
+  prData: PullRequestData,
+  packages: Package[],
+  token: string,
+  prNumber = prData.number,
+): Promise<PackagesChangelog> {
+  if (isSingleMode()) {
+    return prLog
+  }
+  if (Object.values(prLog).some(logs => logs.some(isRenderableChangelogLog))) {
+    return prLog
+  }
+  if (!isExtractPRLog(prData)) {
+    return prLog
+  }
+  const titleLog = getPullRequestTitleLog(prData.title || '')
+  if (!titleLog || !packages.length) {
+    return prLog
+  }
+
+  let files: PullRequestFiles
+  try {
+    files = await useGithub(token).getPullRequestFiles(prNumber)
+  }
+  catch (error) {
+    core.warning(`applyPullRequestTitleFallback: 获取 PR #${prNumber} 文件失败: ${error instanceof Error ? error.message : String(error)}`)
+    return prLog
+  }
+
+  const targetPkgNames = getPackageNamesForFiles(files, packages)
+  if (!targetPkgNames.length) {
+    return prLog
+  }
+
+  const fallbackLog: PackagesChangelog = { ...prLog }
+  targetPkgNames.forEach((pkgName) => {
+    const existingLogs = fallbackLog[pkgName] || []
+    fallbackLog[pkgName] = existingLogs.some(isRenderableChangelogLog) ? existingLogs : [...existingLogs, titleLog]
+  })
+  core.info(`applyPullRequestTitleFallback: PR #${prNumber} 未提供有效更新日志,使用 PR 标题回退到 ${targetPkgNames.join(', ')}`)
+  return fallbackLog
+}
+
 /**
  * 基于两个 tag(或 ref)之间已合并 PR 的 body 生成发布日志(单仓)。
  * fromRef 为空时扫描 toRef 的全部历史。

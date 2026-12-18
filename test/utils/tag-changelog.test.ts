@@ -130,6 +130,21 @@ describe('getTagChangelog', () => {
     expect(mocks.info).toHaveBeenCalledWith(expect.stringContaining('使用 PR 标题'))
   })
 
+  it('recognizes a full-width colon in the PR title fallback', async () => {
+    mocks.getMergedPrNumbersBetweenRefs.mockResolvedValue([10])
+    mocks.getPullRequestData.mockResolvedValue(prData({
+      number: 10,
+      title: 'fix(仪表盘)：修复深色模式下内环进度条底色过暗、与背景难以区分的问题',
+      html_url: 'https://github.com/owner/repo/pull/10',
+      body: '',
+    }))
+
+    const md = await getTagChangelog('token', ['pkg-a'], '1.0.0', 'main')
+
+    expect(md).toContain('### 🐞 Bug Fixes')
+    expect(md).toContain('- `仪表盘`: 修复深色模式下内环进度条底色过暗、与背景难以区分的问题 @alice ([#10]')
+  })
+
   it('puts a non-conventional title in Others when the template is left unchecked', async () => {
     mocks.getMergedPrNumbersBetweenRefs.mockResolvedValue([7])
     mocks.getPullRequestData.mockResolvedValue(prData({

@@ -2,7 +2,7 @@ import type { PullRequestData } from '../types'
 import { cwd } from 'node:process'
 import { getInput, info, setOutput, warning } from '@actions/core'
 import * as github from '@actions/github'
-import { buildReleaseComments, extractChangelog, getConfiguredPackages, getInputPkgs, getPullRequestNumber, getPullRequestReleaseDirs, getSingleManifestPath, getStashChangelog, getSyncHint, getTagChangelog, isSingleMode, publishRelease, renderChangelogMarkdown, sortReleasePackages } from '../utils'
+import { applyPullRequestTitleFallback, buildReleaseComments, extractChangelog, getConfiguredPackages, getInputPkgs, getPullRequestNumber, getPullRequestReleaseDirs, getSingleManifestPath, getStashChangelog, getSyncHint, getTagChangelog, isSingleMode, publishRelease, renderChangelogMarkdown, sortReleasePackages } from '../utils'
 import useGit from '../utils/git'
 import useGithub from '../utils/github'
 import { translateText } from '../utils/translate'
@@ -18,7 +18,16 @@ export async function pull_request(token: string) {
   if (github.context.payload.action === 'opened') {
     if (!isRelease) {
       let logs = ''
-      const prLog = extractChangelog(pullRequestData.body || '', getInputPkgs())
+      let prLog = extractChangelog(pullRequestData.body || '', getInputPkgs())
+      if (!isSingleMode()) {
+        try {
+          const packages = getConfiguredPackages(cwd())
+          prLog = await applyPullRequestTitleFallback(prLog, pullRequestData, packages, token, getPullRequestNumber())
+        }
+        catch (error) {
+          warning(`monorepo 获取包信息失败，跳过 PR 标题回退: ${error instanceof Error ? error.message : String(error)}`)
+        }
+      }
       info(`pr_log: ${JSON.stringify(prLog, null, 2)}`)
       Object.keys(prLog).forEach((pkgName) => {
         if (!prLog[pkgName].length) {

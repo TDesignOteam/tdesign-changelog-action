@@ -5,6 +5,7 @@ import { pull_request } from '../src/github-event/pull-request'
 
 const mocks = vi.hoisted(() => ({
   addComment: vi.fn(),
+  applyPullRequestTitleFallback: vi.fn(),
   checkoutBranch: vi.fn(),
   checkoutCommit: vi.fn(),
   cloneRepo: vi.fn(),
@@ -35,6 +36,7 @@ vi.mock('@actions/core', () => ({
 }))
 vi.mock('@actions/github', () => ({ context: mocks.context }))
 vi.mock('../src/utils', () => ({
+  applyPullRequestTitleFallback: mocks.applyPullRequestTitleFallback,
   buildReleaseComments: (head: string, sections: string[]) => sections.map(section => `${head}${section}`),
   extractChangelog: mocks.extractChangelog,
   getConfiguredPackages: () => [{ name: 'pkg-a' }],
@@ -109,6 +111,7 @@ describe('pull_request normal pr preview', () => {
     }
     mocks.extractChangelog.mockReturnValue({ 'pkg-a': ['feat(Button): add loading state'] })
     mocks.getSyncHint.mockReturnValue('')
+    mocks.applyPullRequestTitleFallback.mockImplementation(async (changelog: Record<string, string[]>) => changelog)
   })
 
   it('outputs the changelog preview and appends the sync hint when configured', async () => {
@@ -124,6 +127,25 @@ describe('pull_request normal pr preview', () => {
     await pull_request('token')
 
     expect(mocks.setOutput).toHaveBeenCalledWith('changelog', expect.stringContaining('日志暂存区\n### 📝 更新日志'))
+  })
+
+  it('applies the PR title fallback in preview when body has no logs', async () => {
+    mocks.extractChangelog.mockReturnValue({ 'pkg-a': [] })
+    mocks.applyPullRequestTitleFallback.mockResolvedValue({ 'pkg-a': ['fix(仪表盘)：修复问题'] })
+
+    await pull_request('token')
+
+    expect(mocks.applyPullRequestTitleFallback).toHaveBeenCalledWith(
+      { 'pkg-a': [] },
+      expect.objectContaining({ head: expect.any(Object) }),
+      [{ name: 'pkg-a' }],
+      'token',
+      42,
+    )
+    expect(mocks.setOutput).toHaveBeenCalledWith(
+      'changelog',
+      expect.stringContaining('- fix(仪表盘)：修复问题'),
+    )
   })
 })
 

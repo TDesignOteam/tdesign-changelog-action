@@ -6,7 +6,7 @@ import * as core from '@actions/core'
 import { exec } from '@actions/exec'
 import * as github from '@actions/github'
 import { globSync } from 'tinyglobby'
-import { checkIsForkPr, extractChangelog, extractReleaseLogs, getChangelogFilePath, getConfiguredPackages, getInputPkgs, getPrCommentWhitelist, getPullRequestNumber, getPullRequestReleaseDirs, getSyncPackages, isSingleMode, stashPackageChangelog, syncChangelog } from '../utils/common'
+import { applyPullRequestTitleFallback, checkIsForkPr, extractChangelog, extractReleaseLogs, getChangelogFilePath, getConfiguredPackages, getInputPkgs, getPrCommentWhitelist, getPullRequestNumber, getPullRequestReleaseDirs, getSyncPackages, isSingleMode, stashPackageChangelog, syncChangelog } from '../utils/common'
 import useGit from '../utils/git'
 import useGithub from '../utils/github'
 
@@ -65,16 +65,16 @@ export async function confirmPullRequestChangelog(prNumber: number, prData: Pull
       logs += `- ${log}\n`
     })
   })
-  if (!logs) {
+  if (!logs && isSingleMode()) {
     return false
   }
 
   const body = `### 📝 更新日志\n\n${logs}\n\n`
-  await confirmChangelog(prNumber, body, token)
-  return true
+  const confirmed = await confirmChangelog(prNumber, body, token, { allowTitleFallback: !isSingleMode() })
+  return confirmed !== false
 }
 
-export async function confirmChangelog(prNumber: number, log: string, token: string) {
+export async function confirmChangelog(prNumber: number, log: string, token: string, options: { allowTitleFallback?: boolean } = {}) {
   if (!log.startsWith('### 📝 更新日志')) {
     return false
   }
@@ -114,7 +114,14 @@ export async function confirmChangelog(prNumber: number, log: string, token: str
   core.info(`pkgs: ${JSON.stringify(pkgs, null, 2)}`)
   const pkgNames = pkgs.map(p => p.name)
   const changelogNames = pkgNames.length ? pkgNames : getInputPkgs()
-  const changelog = extractChangelog(log || '', changelogNames)
+  let changelog = extractChangelog(log || '', changelogNames)
+  if (options.allowTitleFallback) {
+    changelog = await applyPullRequestTitleFallback(changelog, prData, pkgs, token, prNumber)
+    if (!Object.values(changelog).some(logs => logs.length)) {
+      core.info('未提取到有效更新日志，跳过暂存')
+      return false
+    }
+  }
 
   const syncs = isSingleMode() ? [] : getSyncPackages(changelogNames)
   const syncedChangelog = syncChangelog(changelog, syncs)

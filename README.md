@@ -188,7 +188,7 @@ type(scope): message
 - 包名区分大小写，必须与 `package.json` 或 `pubspec.yaml` 中的 `name` 一致。
 - 使用 `all` 可将日志应用到 `packages` 参数列出的所有包。
 
-日志提取阶段不会校验条目格式；不符合 `type(scope): message` 的条目可能被暂存，但在生成 release 日志时会被忽略。
+日志提取阶段不会校验条目格式；不符合 `type(scope): message` 的条目可能被暂存，但在生成 release 日志时会被忽略。monorepo 模式下，如果 PR 描述中没有有效的更新日志，会使用 PR 标题作为回退，并按 PR 修改文件所属的包写入暂存日志。
 
 示例：
 

@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => ({
   extractChangelog: vi.fn(),
   getPullRequestData: vi.fn(),
   getPrCommentWhitelist: vi.fn(),
+  isSingleMode: vi.fn(),
 }))
 
 vi.mock('node:fs', () => ({ existsSync: vi.fn().mockReturnValue(false), unlinkSync: vi.fn() }))
@@ -24,6 +25,7 @@ vi.mock('../src/utils', () => ({
   extractChangelog: mocks.extractChangelog,
   getInputPkgs: () => ['pkg-a'],
   getPrCommentWhitelist: mocks.getPrCommentWhitelist,
+  isSingleMode: mocks.isSingleMode,
 }))
 vi.mock('../src/utils/github', () => ({
   default: () => ({ getPullRequestData: mocks.getPullRequestData }),
@@ -50,6 +52,7 @@ describe('workflow_run', () => {
     mocks.getPrCommentWhitelist.mockResolvedValue(['maintainer'])
     mocks.getPullRequestData.mockResolvedValue({ body: 'body', head: { ref: 'feat/a', sha: 'sha-run' } })
     mocks.extractChangelog.mockReturnValue({ 'pkg-a': ['feat: add feature'] })
+    mocks.isSingleMode.mockReturnValue(false)
   })
 
   it('confirms a changelog for the associated pull request', async () => {
@@ -60,6 +63,7 @@ describe('workflow_run', () => {
       42,
       '### 📝 更新日志\n\n#### pkg-a\n- feat: add feature\n\n\n',
       'token',
+      { allowTitleFallback: true },
     )
   })
 
@@ -73,7 +77,30 @@ describe('workflow_run', () => {
       42,
       '### 📝 更新日志\n\n#### pkg-a\n- feat: add feature\n\n\n',
       'token',
+      { allowTitleFallback: true },
     )
+  })
+
+  it('confirms with title fallback when monorepo PR body has no changelog', async () => {
+    mocks.extractChangelog.mockReturnValue({ 'pkg-a': [] })
+
+    await workflow_run('token')
+
+    expect(mocks.confirmChangelog).toHaveBeenCalledWith(
+      42,
+      '### 📝 更新日志\n\n\n\n',
+      'token',
+      { allowTitleFallback: true },
+    )
+  })
+
+  it('does not confirm when single mode PR body has no changelog', async () => {
+    mocks.isSingleMode.mockReturnValue(true)
+    mocks.extractChangelog.mockReturnValue({ 'pkg-a': [] })
+
+    await workflow_run('token')
+
+    expect(mocks.confirmChangelog).not.toHaveBeenCalled()
   })
 
   it('rejects a pull request not associated with the workflow run', async () => {

@@ -522,6 +522,15 @@ describe('utils', () => {
     expect(md).toContain('- `Button`: support loading')
   })
 
+  it('renderChangelogMarkdown supports full-width colon in logs', () => {
+    const md = renderChangelogMarkdown([
+      '- fix(仪表盘)：修复深色模式下内环进度条底色过暗、与背景难以区分的问题',
+    ])
+
+    expect(md).toContain('### 🐞 Bug Fixes')
+    expect(md).toContain('- `仪表盘`: 修复深色模式下内环进度条底色过暗、与背景难以区分的问题')
+  })
+
   it('extractReleaseLog', () => {
     const body = readFileSync('fixtures/release_comment/confirm.md', 'utf8').replaceAll('\n', '\r\n')
     const releaseLog = extractReleaseLog(body)

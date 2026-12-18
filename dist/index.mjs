@@ -30787,7 +30787,7 @@ var import_dist = (/* @__PURE__ */ __commonJSMin(((exports) => {
 const SKIP_CHANGELOG_REG = /\[x\] 本条 PR 不需要纳入 Changelog/i;
 const OLD_VERSION_REG = /\s*-\s*"version":\s*"(.*)"/;
 const NEW_VERSION_REG = /\s*\+\s*"version":\s*"(.*)"/;
-const CHANGELOG_REG = /-\s*([A-Z]+)(?:\(([^():\r\n]+)\))?\s*:\s*(.+)/i;
+const CHANGELOG_REG = /-\s*([A-Z]+)(?:\s*[(（]([^()（）:：\r\n]+)[)）])?\s*[:：]\s*(.+)/i;
 //#endregion
 //#region src/utils/get-packages.ts
 const MANIFEST_PATTERN = "**/{package.json,pubspec.yaml}";
@@ -31454,6 +31454,50 @@ function getPullRequestTitleLog(title) {
 	if (!normalizedTitle) return void 0;
 	return isRenderableChangelogLog(normalizedTitle) ? normalizedTitle : `other: ${normalizedTitle}`;
 }
+function getPackageNamesForFiles(files, packages) {
+	const matchedPackageNames = /* @__PURE__ */ new Set();
+	files.forEach(({ filename }) => {
+		let matchedPackage;
+		let matchedDirLength = -1;
+		packages.forEach((pkg) => {
+			const relativeDir = pkg.relativeDir.replace(/^\.\//, "");
+			const dir = relativeDir === "." ? "" : relativeDir.replace(/\/$/, "");
+			if ((dir === "" || filename === dir || filename.startsWith(`${dir}/`)) && dir.length > matchedDirLength) {
+				matchedPackage = pkg;
+				matchedDirLength = dir.length;
+			}
+		});
+		if (matchedPackage) matchedPackageNames.add(matchedPackage.name);
+	});
+	return packages.filter((pkg) => matchedPackageNames.has(pkg.name)).map((pkg) => pkg.name);
+}
+/**
+* monorepo 模式下，PR body 未提供有效日志时，回退使用 PR 标题作为日志，
+* 并按 PR 修改文件所属包确定目标包。
+*/
+async function applyPullRequestTitleFallback(prLog, prData, packages, token, prNumber = prData.number) {
+	if (isSingleMode()) return prLog;
+	if (Object.values(prLog).some((logs) => logs.some(isRenderableChangelogLog))) return prLog;
+	if (!isExtractPRLog(prData)) return prLog;
+	const titleLog = getPullRequestTitleLog(prData.title || "");
+	if (!titleLog || !packages.length) return prLog;
+	let files;
+	try {
+		files = await useGithub(token).getPullRequestFiles(prNumber);
+	} catch (error) {
+		warning(`applyPullRequestTitleFallback: 获取 PR #${prNumber} 文件失败: ${error instanceof Error ? error.message : String(error)}`);
+		return prLog;
+	}
+	const targetPkgNames = getPackageNamesForFiles(files, packages);
+	if (!targetPkgNames.length) return prLog;
+	const fallbackLog = { ...prLog };
+	targetPkgNames.forEach((pkgName) => {
+		const existingLogs = fallbackLog[pkgName] || [];
+		fallbackLog[pkgName] = existingLogs.some(isRenderableChangelogLog) ? existingLogs : [...existingLogs, titleLog];
+	});
+	info(`applyPullRequestTitleFallback: PR #${prNumber} 未提供有效更新日志,使用 PR 标题回退到 ${targetPkgNames.join(", ")}`);
+	return fallbackLog;
+}
 /**
 * 基于两个 tag(或 ref)之间已合并 PR 的 body 生成发布日志(单仓)。
 * fromRef 为空时扫描 toRef 的全部历史。
@@ -31735,11 +31779,10 @@ async function confirmPullRequestChangelog(prNumber, prData, token) {
 			logs += `- ${log}\n`;
 		});
 	});
-	if (!logs) return false;
-	await confirmChangelog(prNumber, `### 📝 更新日志\n\n${logs}\n\n`, token);
-	return true;
+	if (!logs && isSingleMode()) return false;
+	return await confirmChangelog(prNumber, `### 📝 更新日志\n\n${logs}\n\n`, token, { allowTitleFallback: !isSingleMode() }) !== false;
 }
-async function confirmChangelog(prNumber, log, token) {
+async function confirmChangelog(prNumber, log, token, options = {}) {
 	if (!log.startsWith("### 📝 更新日志")) return false;
 	const { createPullRequest, getOpenPullRequestByHead, getPullRequestData } = useGithub(token);
 	const prData = await getPullRequestData(prNumber);
@@ -31768,7 +31811,14 @@ async function confirmChangelog(prNumber, log, token) {
 	info(`pkgs: ${JSON.stringify(pkgs, null, 2)}`);
 	const pkgNames = pkgs.map((p) => p.name);
 	const changelogNames = pkgNames.length ? pkgNames : getInputPkgs();
-	const changelog = extractChangelog(log || "", changelogNames);
+	let changelog = extractChangelog(log || "", changelogNames);
+	if (options.allowTitleFallback) {
+		changelog = await applyPullRequestTitleFallback(changelog, prData, pkgs, token, prNumber);
+		if (!Object.values(changelog).some((logs) => logs.length)) {
+			info("未提取到有效更新日志，跳过暂存");
+			return false;
+		}
+	}
 	const syncs = isSingleMode() ? [] : getSyncPackages(changelogNames);
 	const syncedChangelog = syncChangelog(changelog, syncs);
 	info(`stash_changelog: ${JSON.stringify(syncedChangelog, null, 2)}`);
@@ -42543,7 +42593,13 @@ async function pull_request(token) {
 	if (context.payload.action === "opened") {
 		if (!isRelease) {
 			let logs = "";
-			const prLog = extractChangelog(pullRequestData.body || "", getInputPkgs());
+			let prLog = extractChangelog(pullRequestData.body || "", getInputPkgs());
+			if (!isSingleMode()) try {
+				const packages = getConfiguredPackages(cwd());
+				prLog = await applyPullRequestTitleFallback(prLog, pullRequestData, packages, token, getPullRequestNumber());
+			} catch (error) {
+				warning(`monorepo 获取包信息失败，跳过 PR 标题回退: ${error instanceof Error ? error.message : String(error)}`);
+			}
 			info(`pr_log: ${JSON.stringify(prLog, null, 2)}`);
 			Object.keys(prLog).forEach((pkgName) => {
 				if (!prLog[pkgName].length) return;
@@ -42709,10 +42765,10 @@ async function workflow_run(token) {
 			logs += `- ${log}\n`;
 		});
 	});
-	if (logs) {
+	if (logs || !isSingleMode()) {
 		const body = `### 📝 更新日志\n\n${logs}\n\n`;
 		if (existsSync$1("./pr-id.txt")) unlinkSync("./pr-id.txt");
-		await confirmChangelog(prNumber, body, token);
+		await confirmChangelog(prNumber, body, token, { allowTitleFallback: !isSingleMode() });
 	}
 }
 //#endregion

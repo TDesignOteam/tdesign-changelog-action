@@ -2,7 +2,7 @@ import type { PullRequestData } from '../types'
 import { existsSync, unlinkSync } from 'node:fs'
 import * as core from '@actions/core'
 import * as github from '@actions/github'
-import { extractChangelog, getInputPkgs, getPrCommentWhitelist } from '../utils'
+import { extractChangelog, getInputPkgs, getPrCommentWhitelist, isSingleMode } from '../utils'
 import useGithub from '../utils/github'
 import { confirmChangelog } from './issue-comment'
 
@@ -66,10 +66,10 @@ export async function workflow_run(token: string) {
     },
     )
   })
-  if (logs) {
+  if (logs || !isSingleMode()) {
     const body = `### 📝 更新日志\n\n${logs}\n\n`
     if (existsSync('./pr-id.txt'))
       unlinkSync('./pr-id.txt')
-    await confirmChangelog(prNumber, body, token)
+    await confirmChangelog(prNumber, body, token, { allowTitleFallback: !isSingleMode() })
   }
 }

@@ -23,6 +23,7 @@ interface IssueCommentPayload {
 
 const mocks = vi.hoisted(() => ({
   addRemote: vi.fn(),
+  applyPullRequestTitleFallback: vi.fn(),
   checkoutBranch: vi.fn(),
   checkoutPr: vi.fn(),
   cloneRepo: vi.fn(),
@@ -56,6 +57,7 @@ vi.mock('@actions/core', () => ({ info: vi.fn() }))
 vi.mock('@actions/exec', () => ({ exec: mocks.exec }))
 vi.mock('@actions/github', () => ({ context: mocks.context }))
 vi.mock('../src/utils/common', () => ({
+  applyPullRequestTitleFallback: mocks.applyPullRequestTitleFallback,
   checkIsForkPr: () => false,
   extractChangelog: mocks.extractChangelog,
   extractReleaseLogs: vi.fn().mockReturnValue([]),
@@ -122,6 +124,7 @@ describe('issue_comment', () => {
     mocks.getOpenPullRequestByHead.mockResolvedValue(undefined)
     mocks.createPullRequest.mockResolvedValue({ html_url: 'https://github.com/owner/repo/pull/43' })
     mocks.syncChangelog.mockImplementation((changelog: Record<string, string[]>) => changelog)
+    mocks.applyPullRequestTitleFallback.mockImplementation(async (changelog: Record<string, string[]>) => changelog)
   })
 
   it('submits the PR body changelog when /changelog is created', async () => {
@@ -314,6 +317,35 @@ describe('issue_comment', () => {
     expect(mocks.createBranch).not.toHaveBeenCalled()
     expect(mocks.gitPush).toHaveBeenCalledWith('changelog/pr-42')
     expect(mocks.createPullRequest).not.toHaveBeenCalled()
+  })
+
+  it('does not apply PR title fallback when edited comment has no logs', async () => {
+    mocks.context.payload = {
+      action: 'edited',
+      changes: { body: { from: 'old body' } },
+      comment: { body: '### 📝 更新日志\n\n\n\n' },
+      issue: { number: 42, pull_request: {} },
+    }
+    mocks.extractChangelog.mockReturnValue({ 'pkg-a': [] })
+
+    await issue_comment('token')
+
+    expect(mocks.applyPullRequestTitleFallback).not.toHaveBeenCalled()
+  })
+
+  it('uses PR title fallback when /changelog is created for a monorepo PR without logs', async () => {
+    mocks.context.payload.comment.body = '/changelog'
+    mocks.extractChangelog.mockReturnValue({ 'pkg-a': [] })
+    mocks.applyPullRequestTitleFallback.mockResolvedValue({ 'pkg-a': ['fix(仪表盘)：修复问题'] })
+
+    await expect(issue_comment('token')).resolves.toBe(true)
+
+    expect(mocks.applyPullRequestTitleFallback).toHaveBeenCalled()
+    expect(mocks.stashPackageChangelog).toHaveBeenCalledWith(
+      prData,
+      [],
+      { 'pkg-a': ['fix(仪表盘)：修复问题'] },
+    )
   })
 
   it('keeps processing edited changelog confirmations', async () => {
